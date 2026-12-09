@@ -4,7 +4,8 @@
 [![npm version](https://img.shields.io/npm/v/pi-galley)](https://www.npmjs.com/package/pi-galley)
 
 Set [Pi](https://github.com/earendil-works/pi)'s chat in a readable measure on
-wide terminals, with tool output, input, and footer free to run full width.
+wide terminals, with tool output, input, footer, and widgets free to run full
+width.
 
 A galley is a long single column of set type. pi-galley keeps the transcript's
 prose to a comfortable line length (the measure) while the parts of the screen
@@ -21,20 +22,21 @@ Restart Pi, or run `/reload` in existing sessions.
 
 ## Settings
 
-| Command                | Effect                                                        |
-| ---------------------- | ------------------------------------------------------------- |
-| `/galley 100`          | Set the measure in cells (20 or more).                        |
-| `/galley off`          | Turn the galley off; everything runs full width.              |
-| `/galley left`         | Set the galley flush left (ragged right).                     |
-| `/galley center`       | Center the galley.                                            |
-| `/galley tools full`   | Run tool calls and `!` command output full width.             |
-| `/galley input full`   | Run the input editor full width.                              |
-| `/galley footer full`  | Run the footer full width.                                    |
-| `/galley tools column` | Set tool output in the galley. Same for `input` and `footer`. |
-| `/galley`              | Show the current settings.                                    |
+| Command                | Effect                                                                    |
+| ---------------------- | ------------------------------------------------------------------------- |
+| `/galley 100`          | Set the measure in cells (20 or more).                                    |
+| `/galley off`          | Turn the galley off; everything runs full width.                          |
+| `/galley left`         | Set the galley flush left (ragged right).                                 |
+| `/galley center`       | Center the galley.                                                        |
+| `/galley tools full`   | Run tool calls and `!` command output full width.                         |
+| `/galley input full`   | Run the input editor full width.                                          |
+| `/galley footer full`  | Run the footer full width.                                                |
+| `/galley widgets full` | Run extension widgets above and below the editor full width.              |
+| `/galley tools column` | Set tool output in the galley. Same for `input`, `footer`, and `widgets`. |
+| `/galley`              | Show the current settings.                                                |
 
-Defaults: a 120-cell measure, flush left, with tool output, input, and footer
-full width. Commands save to `pi-galley.json` in Pi's agent directory
+Defaults: a 120-cell measure, flush left, with tool output, input, footer, and
+widgets full width. Commands save to `pi-galley.json` in Pi's agent directory
 (`~/.pi/agent` unless `PI_CODING_AGENT_DIR` points elsewhere).
 
 Environment variables override the saved settings for one launch:
@@ -46,6 +48,7 @@ Environment variables override the saved settings for one launch:
 | `PI_GALLEY_TOOLS`   | `full` or `column`                        |
 | `PI_GALLEY_INPUT`   | `full` or `column`                        |
 | `PI_GALLEY_FOOTER`  | `full` or `column`                        |
+| `PI_GALLEY_WIDGETS` | `full` or `column`                        |
 
 ## Wide diagrams
 
@@ -88,7 +91,7 @@ its bubbles at the measure, and put them against the left and right edges.
   line length and placement, not fonts.
 - The input setting covers the whole editor slot, including selectors and
   dialogs that replace the editor. Extension widgets above and below the editor
-  stay in the galley.
+  follow the `widgets` setting.
 - pi-galley wraps Pi's interactive components at render time. A Pi release
   that restructures those components can break it until pi-galley catches up.
 

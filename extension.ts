@@ -28,14 +28,14 @@ import {
 // Sets Pi's transcript in a galley: a column of at most `measure` cells, flush left or
 // centered. Mermaid diagrams wider than the measure "break out" to the width they need
 // (capped at the terminal) so Pi can still render them; surrounding text stays in the
-// galley. Tool output, the input editor and the footer each run full width or sit in
-// the galley. A tool's renderer can hint how wide the tool's images are drawn.
+// galley. Tool output, the input editor, the footer, and extension widgets each run full
+// width or sit in the galley. A tool's renderer can hint how wide the tool's images are drawn.
 //
 //   /galley 120        set the measure (saved)
 //   /galley off        full width (saved)
 //   /galley left       flush left (saved)
 //   /galley center     centered (saved)
-//   /galley tools|input|footer full|column   that region full width or in the galley (saved)
+//   /galley tools|input|footer|widgets full|column   that region full width or in the galley (saved)
 //   /galley            show current
 //
 // Each setting: env var > saved value (<agent dir>/pi-galley.json) > default.
@@ -44,6 +44,7 @@ import {
 //   tools    PI_GALLEY_TOOLS    default full
 //   input    PI_GALLEY_INPUT    default full
 //   footer   PI_GALLEY_FOOTER   default full
+//   widgets  PI_GALLEY_WIDGETS  default full
 
 const DEFAULT_MEASURE = 120;
 const MIN_WIDTH = 20;
@@ -77,8 +78,8 @@ function parsePlacement(value: unknown): Placement | undefined {
   return value === "column" || value === "full" ? value : undefined;
 }
 
-/** Regions that can run full width: tool calls and `!` output, the input editor, the footer. */
-const REGIONS = ["tools", "input", "footer"] as const;
+/** Regions that can run full width: tool calls and `!` output, the input editor, the footer, extension widgets. */
+const REGIONS = ["tools", "input", "footer", "widgets"] as const;
 type Region = (typeof REGIONS)[number];
 
 type Config = { measure: number; align: Align } & Record<Region, Placement>;
@@ -105,6 +106,7 @@ const SETTINGS: {
   tools: placement("tools"),
   input: placement("input"),
   footer: placement("footer"),
+  widgets: placement("widgets"),
 };
 
 const DEFAULTS: Config = {
@@ -113,6 +115,7 @@ const DEFAULTS: Config = {
   tools: "full",
   input: "full",
   footer: "full",
+  widgets: "full",
 };
 const config: Config = { ...DEFAULTS };
 
@@ -120,6 +123,7 @@ const REGION_NAMES: Record<Region, string> = {
   tools: "tool output",
   input: "input",
   footer: "footer",
+  widgets: "widgets",
 };
 
 const label = () =>
@@ -189,7 +193,7 @@ interface Impl {
 const STATE: unique symbol = Symbol.for("pi-galley.state.v1");
 const HOOKED: unique symbol = Symbol.for("pi-galley.hooked.v1");
 const PARTS: unique symbol = Symbol.for("pi-galley.parts.v1");
-/** Set on the editor and footer containers; children inherit it as REGION. */
+/** Set on the editor, footer, and widget containers; children inherit it as REGION. */
 const REGION_ROOT: unique symbol = Symbol.for("pi-galley.region-root.v1");
 const REGION: unique symbol = Symbol.for("pi-galley.region.v1");
 
@@ -571,11 +575,12 @@ function renderSized(comp: Hooked, render: () => string[]): string[] {
 type Focusing = TUI & { getFocusedComponent?(): Component | null };
 
 /**
- * Tag the containers that hold the input editor and the footer. Pi swaps their children
- * (selectors and dialogs replace the editor, extensions replace the footer), so the
- * region travels from the container to whatever child it holds at render time.
+ * Tag the containers that hold the input editor, the footer, and extension widgets.
+ * Pi swaps their children (selectors and dialogs replace the editor, extensions
+ * replace the footer and widgets), so the region travels from the container to
+ * whatever child it holds at render time.
  */
-function tagRegions(tui: TUI | undefined) {
+function tagRegions(tui: TUI | undefined, widgets: Hooked[]) {
   const roots: Hooked[] = tui?.children ?? [];
   const holding = (test: (child: Component) => boolean) =>
     roots.find((root) => root.children?.some(test));
@@ -587,6 +592,11 @@ function tagRegions(tui: TUI | undefined) {
     holding((child) => child instanceof FooterComponent) ?? roots.at(-1);
   if (editor) editor[REGION_ROOT] = "input";
   if (footer && footer !== editor) footer[REGION_ROOT] = "footer";
+  for (const container of widgets) {
+    if (container !== editor && container !== footer) {
+      container[REGION_ROOT] = "widgets";
+    }
+  }
 }
 
 const impl: Impl = {
@@ -599,7 +609,7 @@ const impl: Impl = {
       }
       return render(width);
     }
-    if (comp instanceof Markdown) {
+    if (comp instanceof Markdown && !isFullWidth(comp)) {
       const lines = renderSplit(comp, width);
       if (lines) return lines;
     }
@@ -639,13 +649,25 @@ export default function (pi: ExtensionAPI) {
         "warning",
       );
     }
-    // Borrow the TUI via a throwaway widget (its factory runs synchronously), then remove it.
-    ctx.ui.setWidget("__pi-galley", (tui) => {
-      state.tui = tui as TUI;
-      return { render: () => [], invalidate() {} };
-    });
+    // Borrow the TUI and locate both widget containers via a throwaway widget
+    // (its factory runs synchronously), then remove it.
+    const probe: Hooked = { render: () => [], invalidate() {} };
+    const widgets: Hooked[] = [];
+    for (const placement of ["aboveEditor", "belowEditor"] as const) {
+      ctx.ui.setWidget(
+        "__pi-galley",
+        (tui) => {
+          state.tui = tui as TUI;
+          return probe;
+        },
+        { placement },
+      );
+      const roots: Hooked[] = state.tui?.children ?? [];
+      const container = roots.find((root) => root.children?.includes(probe));
+      if (container) widgets.push(container);
+    }
     ctx.ui.setWidget("__pi-galley", undefined);
-    tagRegions(state.tui);
+    tagRegions(state.tui, widgets);
     state.impl = impl;
     published[MEASURE] = measure;
     for (const child of state.tui?.children ?? []) hook(child);
@@ -661,10 +683,11 @@ export default function (pi: ExtensionAPI) {
     } catch {}
   });
 
-  const usage = `Usage: /galley <whole number >= ${MIN_WIDTH}> | off | left | center | tools|input|footer full|column`;
+  const regionList = REGIONS.join("|");
+  const usage = `Usage: /galley <whole number >= ${MIN_WIDTH}> | off | left | center | ${regionList} full|column`;
 
   pi.registerCommand("galley", {
-    description: `Set the measure, alignment, or which regions run full width: /galley <n >= ${MIN_WIDTH}> | off | left | center | tools|input|footer full|column (saved). No arg shows current.`,
+    description: `Set the measure, alignment, or which regions run full width: /galley <n >= ${MIN_WIDTH}> | off | left | center | ${regionList} full|column (saved). No arg shows current.`,
     handler: async (arg, ctx) => {
       const value = (arg ?? "").trim();
       if (!value) {

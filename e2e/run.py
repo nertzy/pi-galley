@@ -52,7 +52,12 @@ WIDE_DIAGRAM = "Request received"
 TOOL_LINE = "TOOLWIDE " + " ".join(f"word{i:02d}" for i in range(30))  # wider than the column
 DEFAULT_MEASURE = 120
 # Every region in the galley, so the whole screen obeys the column invariant.
-IN_GALLEY = {"PI_GALLEY_TOOLS": "column", "PI_GALLEY_INPUT": "column", "PI_GALLEY_FOOTER": "column"}
+IN_GALLEY = {
+    "PI_GALLEY_TOOLS": "column",
+    "PI_GALLEY_INPUT": "column",
+    "PI_GALLEY_FOOTER": "column",
+    "PI_GALLEY_WIDGETS": "column",
+}
 
 
 # ---------------------------------------------------------------- pi driver
@@ -73,7 +78,7 @@ class Pi:
         self.screen = pyte.Screen(cols, rows)
         self.stream = pyte.ByteStream(self.screen)
         self.log = open(os.path.join(out_dir, "pty.log"), "wb")
-        child_env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_GALLEY_", "HERDR"))}
+        child_env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_GALLEY_", "GALLEY_E2E_", "HERDR"))}
         # A dummy key makes the session's model available, so the footer shows it; --offline means no calls.
         child_env.update({"PI_CODING_AGENT_DIR": agent_dir, "TERM": "xterm-256color",
                           "ANTHROPIC_API_KEY": "e2e-dummy-key", **env})
@@ -476,14 +481,20 @@ def row_span(line: str, cols: int) -> tuple[int, int]:
     return len(body) - len(body.lstrip()), len(body) - 1
 
 
-def editor_borders(lines: list[str], cols: int) -> list[tuple[int, int]]:
-    """Spans of the editor's top and bottom borders: rows of nothing but box lines."""
+def editor_border_rows(lines: list[str], cols: int) -> list[tuple[int, int, int]]:
+    """(row, first, last) of the editor's top and bottom borders: rows of nothing but box lines."""
     out = []
-    for line in lines:
+    for i, line in enumerate(lines):
         body = line[: cols - 1].strip()
         if len(body) >= MIN_BORDER and set(body) == {"─"}:
-            out.append(row_span(line, cols))
+            first, last = row_span(line, cols)
+            out.append((i, first, last))
     return out
+
+
+def editor_borders(lines: list[str], cols: int) -> list[tuple[int, int]]:
+    """Spans of the editor's top and bottom borders."""
+    return [(first, last) for _, first, last in editor_border_rows(lines, cols)]
 
 
 MIN_BORDER = 20
@@ -640,11 +651,86 @@ def run_image_width():
         pi.close()
 
 
-def run_defaults():
-    """No settings at all: measure 120, flush left, tool output, input and footer full width."""
-    pi, _, _ = scenario("defaults", tool_call=True)
+def check_widgets(lines, cols, measure, *, align, where) -> list[str]:
+    """Wide widgets above and below the editor: full width or wrapped inside the galley."""
+    left, right = column_of(cols, measure, align)
+    errors = []
+    borders = editor_border_rows(lines, cols)
+    if len(borders) < 2:
+        return [f"editor borders not on screen: {borders}"]
+    top_border, bottom_border = borders[0][0], borders[-1][0]
+    for label, tag, word, end_word, expected_side in (
+        ("above widget", "WIDGET-ABOVE", r"\bwa\d\d\b", "wa39", "above"),
+        ("below widget", "WIDGET-BELOW", r"\bwb\d\d\b", "wb39", "below"),
+    ):
+        matches = [(i, row_span(line, cols), line) for i, line in enumerate(lines)
+                   if tag in line or re.search(word, line)]
+        if not matches:
+            errors.append(f"{label} not on screen")
+            continue
+        text = "\n".join(line for _, _, line in matches)
+        if tag not in text or end_word not in text:
+            errors.append(f"{label} missing start or end token ({tag} / {end_word})")
+        for row, _, _ in matches:
+            if expected_side == "above" and row >= top_border:
+                errors.append(f"{label} row {row} is not above editor top border {top_border}")
+            if expected_side == "below" and row <= bottom_border:
+                errors.append(f"{label} row {row} is not below editor bottom border {bottom_border}")
+        spans = [span for _, span, _ in matches]
+        if where == "full":
+            if len(spans) != 1 or spans[0][0] != PAD_X or spans[0][1] < right:
+                errors.append(f"{label} spans {spans}; expected one unwrapped line from col {PAD_X} past col {right}")
+        else:
+            if len(spans) < 2:
+                errors.append(f"{label} spans {spans}; expected it to wrap inside [{left}, {right})")
+            if any(first < left or last >= right for first, last in spans):
+                errors.append(f"{label} spans {spans}, outside the column [{left}, {right})")
+    if start_col(lines, "ALPHA paragraph") != left + PAD_X:
+        errors.append(f"transcript starts at col {start_col(lines, 'ALPHA paragraph')}, expected {left + PAD_X}")
+    return errors
+
+
+def run_widgets(name, *, env_widgets, then=None, tui="fullscreen"):
+    """Widgets above and below the editor obey PI_GALLEY_WIDGETS and live /galley widgets changes."""
+    measure = 100
+    env = {
+        **IN_GALLEY,
+        "GALLEY_E2E_WIDGETS": "1",
+        "PI_GALLEY_MEASURE": str(measure),
+        "PI_GALLEY_ALIGN": "center",
+        "PI_GALLEY_WIDGETS": env_widgets,
+    }
+    pi, _, agent = scenario(name, tui=tui, env=env)
     try:
-        if not pi.wait_for(ready):
+        if not pi.wait_for(lambda lines: ready(lines) and any("WIDGET-BELOW" in line for line in lines)):
+            pi.save("timeout")
+            return ["pi never showed the fixture and widgets"]
+        pi.save("1-" + env_widgets)
+        errors = check_widgets(pi.lines(), pi.cols, measure, align="center", where=env_widgets)
+        if then:
+            pi.send(f"/galley widgets {then}\r")
+            if not pi.wait_for(
+                lambda lines: not check_widgets(lines, pi.cols, measure, align="center", where=then),
+                timeout=10,
+            ):
+                errors.append(f"/galley widgets {then} did not move the widgets")
+            pi.save("2-" + then)
+            errors += [
+                f"after /galley widgets {then}: {e}"
+                for e in check_widgets(pi.lines(), pi.cols, measure, align="center", where=then)
+            ]
+            if (saved := read_json(os.path.join(agent, "pi-galley.json"))) != {"widgets": then}:
+                errors.append(f"pi-galley.json holds {saved!r}, expected {{'widgets': {then!r}}}")
+        return errors
+    finally:
+        pi.close()
+
+
+def run_defaults():
+    """No settings at all: measure 120, flush left, tool output, input, footer and widgets full width."""
+    pi, _, _ = scenario("defaults", tool_call=True, env={"GALLEY_E2E_WIDGETS": "1"})
+    try:
+        if not pi.wait_for(lambda lines: ready(lines) and any("WIDGET-BELOW" in line for line in lines)):
             pi.save("timeout")
             return ["pi never showed the fixture"]
         pi.save("final")
@@ -662,6 +748,7 @@ def run_defaults():
         borders = editor_borders(lines, cols)
         if not borders or any(last < DEFAULT_MEASURE for _, last in borders):
             errors.append(f"editor borders should run past col {DEFAULT_MEASURE}: {borders}")
+        errors += check_widgets(lines, cols, DEFAULT_MEASURE, align="left", where="full")
         return errors
     finally:
         pi.close()
@@ -683,6 +770,12 @@ def main() -> int:
     results["regions-full"] = run_regions("regions-full", input_at="full", footer_at="full")
     results["regions-column-then-full"] = run_regions(
         "regions-column-then-full", input_at="column", footer_at="column", then=(("input", "full"), ("footer", "full")))
+    results["widgets-full-then-column"] = run_widgets(
+        "widgets-full-then-column", env_widgets="full", then="column")
+    results["widgets-column-then-full"] = run_widgets(
+        "widgets-column-then-full", env_widgets="column", then="full")
+    results["widgets-regular"] = run_widgets(
+        "widgets-regular", env_widgets="full", then="column", tui="regular")
     results["marked-full-width"] = run_marked("marked-full-width", measure=100, then=80)
     results["image-width"] = run_image_width()
     results["mermaid-off-100"] = run_layout("mermaid-off-100", max_width=100, expect_breakout=False, mermaid="off")
