@@ -501,8 +501,12 @@ MIN_BORDER = 20
 
 
 def footer_spans(lines: list[str], cols: int) -> list[tuple[int, int]]:
-    """The footer: the working directory, then usage on the left and the model flush right."""
-    return [row_span(line, cols) for line in lines if "/work" in line or "claude-sonnet-4-5" in line]
+    """The footer: the working directory row and the usage/model row below it."""
+    for i in range(len(lines) - 1, -1, -1):
+        if "/work" in lines[i]:
+            spans = [row_span(line, cols) for line in lines[i:] if line[: cols - 1].strip()]
+            return spans if len(spans) >= 2 else []
+    return []
 
 
 def check_regions(lines, cols, measure, *, align, input_at, footer_at) -> list[str]:
