@@ -1,6 +1,6 @@
 // Test double for an extension that uses pi-galley's public contract without importing it.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { Container } from "@earendil-works/pi-tui";
+import { Container, Text } from "@earendil-works/pi-tui";
 
 const FULL_WIDTH = Symbol.for("pi-galley.full-width");
 const MEASURE = Symbol.for("pi-galley.measure");
@@ -48,6 +48,26 @@ function hinted({ label, width, fullWidth }: ImageCall) {
 }
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.GALLEY_E2E_WIDGETS === "1") {
+    const line = (tag: string, word: string) =>
+      `${tag} ${Array.from({ length: 40 }, (_, i) => `${word}${String(i).padStart(2, "0")}`).join(" ")}`;
+    pi.on("session_start", (_event, ctx) => {
+      if (ctx.mode !== "tui") return;
+      // String-array widget above the editor, and a Container+Text factory widget below it.
+      ctx.ui.setWidget("galley-e2e-above", [line("WIDGET-ABOVE", "wa")], {
+        placement: "aboveEditor",
+      });
+      ctx.ui.setWidget(
+        "galley-e2e-below",
+        () => {
+          const container = new Container();
+          container.addChild(new Text(line("WIDGET-BELOW", "wb"), 1, 0));
+          return container;
+        },
+        { placement: "belowEditor" },
+      );
+    });
+  }
   pi.registerCommand("galley-e2e-hints", {
     description: "e2e: /galley-e2e-hints on|off",
     handler: async (arg, ctx) => {
