@@ -79,9 +79,8 @@ class Pi:
         self.stream = pyte.ByteStream(self.screen)
         self.log = open(os.path.join(out_dir, "pty.log"), "wb")
         child_env = {k: v for k, v in os.environ.items() if not k.startswith(("PI_GALLEY_", "GALLEY_E2E_", "HERDR"))}
-        # A dummy key makes the session's model available, so the footer shows it; --offline means no calls.
-        child_env.update({"PI_CODING_AGENT_DIR": agent_dir, "TERM": "xterm-256color",
-                          "ANTHROPIC_API_KEY": "e2e-dummy-key", **env})
+        # The fake provider in models.json carries its own dummy key; --offline means no calls.
+        child_env.update({"PI_CODING_AGENT_DIR": agent_dir, "TERM": "xterm-256color", **env})
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -159,6 +158,18 @@ def make_agent_dir(root: str, tui_mode: str, mermaid: str) -> str:
     settings = {"tuiMode": tui_mode, "quietStartup": True, "markdown": {"mermaid": mermaid}}
     with open(os.path.join(agent, "settings.json"), "w") as f:
         json.dump(settings, f, indent=2)
+    models = {
+        "providers": {
+            "e2e": {
+                "baseUrl": "http://127.0.0.1:0/v1",
+                "api": "openai-completions",
+                "apiKey": "e2e-dummy-key",
+                "models": [{"id": "test-model"}],
+            }
+        }
+    }
+    with open(os.path.join(agent, "models.json"), "w") as f:
+        json.dump(models, f, indent=2)
     return agent
 
 
@@ -188,7 +199,7 @@ def make_session(root: str, tool_call: bool = False, marked: bool = False, image
     iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
     usage = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
              "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}
-    model = {"api": "anthropic-messages", "provider": "anthropic", "model": "claude-sonnet-4-5", "usage": usage}
+    model = {"api": "openai-completions", "provider": "e2e", "model": "test-model", "usage": usage}
     messages = [{"role": "user", "content": "Explain the delivery pipeline.", "timestamp": now_ms}]
     if tool_call:  # a bash call whose output line is wider than the column, before the reply
         messages += [
