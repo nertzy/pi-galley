@@ -179,10 +179,11 @@ function parseCommand(value: string): Partial<Config> | undefined {
 // Every extension load installs its own impl, and session_shutdown removes it, so
 // editing or removing this file takes effect on /reload.
 
-type Render = (width: number) => string[];
+type Render = Component["render"];
+type Lines = ReturnType<Render>;
 type HandleMouse = (event: TuiMouseEvent) => TuiMouseEventResult | undefined;
 interface Impl {
-  render(comp: Hooked, width: number, render: Render): string[];
+  render(comp: Hooked, width: number, render: Render): Lines;
   handleMouse(
     comp: Hooked,
     event: TuiMouseEvent,
@@ -261,7 +262,7 @@ function column(width: number, need = 0): { w: number; pad: number } {
 // biome-ignore lint/suspicious/noControlCharactersInRegex: OSC 133 markers are escape sequences.
 const OSC_PREFIX = /^(?:\x1b\]133;[A-Z]\x07)*/;
 
-function indent(lines: string[], pad: number): string[] {
+function indent(lines: Lines, pad: number): Lines {
   if (!pad) return lines;
   const spaces = " ".repeat(pad);
   return lines.map((line) => {
@@ -565,7 +566,7 @@ function sizeImages(comp: Hooked): boolean {
  * the size an image is drawn at can first show during the render: size again, and
  * render again when that resized an image.
  */
-function renderSized(comp: Hooked, render: () => string[]): string[] {
+function renderSized(comp: Hooked, render: () => Lines): Lines {
   sizeImages(comp);
   const lines = render();
   return sizeImages(comp) ? render() : lines;
