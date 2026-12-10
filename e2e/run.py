@@ -192,7 +192,8 @@ def image(size: tuple[int, int]) -> dict:
     return {"type": "image", "data": png(*size), "mimeType": "image/png"}
 
 
-def make_session(root: str, tool_call: bool = False, marked: bool = False, image_calls=()) -> str:
+def make_session(root: str, tool_call: bool = False, marked: bool = False, image_calls=(), *,
+                 prompt: str = "Explain the delivery pipeline.", reply: str = FIXTURE) -> str:
     work = os.path.join(root, "work")
     os.makedirs(work, exist_ok=True)
     now_ms = int(time.time() * 1000)
@@ -200,7 +201,7 @@ def make_session(root: str, tool_call: bool = False, marked: bool = False, image
     usage = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
              "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}
     model = {"api": "openai-completions", "provider": "e2e", "model": "test-model", "usage": usage}
-    messages = [{"role": "user", "content": "Explain the delivery pipeline.", "timestamp": now_ms}]
+    messages = [{"role": "user", "content": prompt, "timestamp": now_ms}]
     if tool_call:  # a bash call whose output line is wider than the column, before the reply
         messages += [
             {"role": "assistant", "content": [{"type": "toolCall", "id": "toolu_e2e", "name": "bash",
@@ -209,7 +210,7 @@ def make_session(root: str, tool_call: bool = False, marked: bool = False, image
             {"role": "toolResult", "toolCallId": "toolu_e2e", "toolName": "bash",
              "content": [{"type": "text", "text": TOOL_LINE}], "isError": False, "timestamp": now_ms},
         ]
-    messages.append({"role": "assistant", "content": [{"type": "text", "text": FIXTURE}],
+    messages.append({"role": "assistant", "content": [{"type": "text", "text": reply}],
                      **model, "stopReason": "stop", "timestamp": now_ms})
     entries = [{"type": "session", "version": 3, "id": str(uuid.uuid4()), "timestamp": iso, "cwd": work}]
     for i, message in enumerate(messages, 1):

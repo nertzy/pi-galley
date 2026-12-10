@@ -12,6 +12,26 @@ prose to a comfortable line length (the measure) while the parts of the screen
 that read better wide, such as logs, diffs, and the status footer, keep the
 whole terminal.
 
+## Layout examples
+
+Each screenshot uses `/galley 54` so you can compare the same conversation at
+one measure. Alignment moves the column, not the text within it.
+
+**Flush left** — `/galley left` with `/galley input column` keeps both the
+conversation and the editor against the left edge.
+
+![Conversation and input editor in a narrow column at the left edge](docs/screenshots/left-column.png)
+
+**Centered** — `/galley center` moves the same column and editor to the middle.
+
+![The same conversation and input editor centered between equal margins](docs/screenshots/center-column.png)
+
+**Full-width input** — `/galley input full` extends the editor to both edges
+without moving the centered conversation. Use `/galley input column` to bring
+the editor back inside the measure.
+
+![Centered conversation above an input editor spanning the terminal](docs/screenshots/center-full.png)
+
 ## Install
 
 ```sh
