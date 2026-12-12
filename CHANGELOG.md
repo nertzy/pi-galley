@@ -4,6 +4,10 @@ Notable changes to `pi-galley` are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Place the galley against the right edge with `/galley right` or `PI_GALLEY_ALIGN=right`.
+
 ## [0.2.0] - 2026-11-23
 
 ### Added

@@ -25,8 +25,8 @@ import {
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 
-// Sets Pi's transcript in a galley: a column of at most `measure` cells, flush left or
-// centered. Mermaid diagrams wider than the measure "break out" to the width they need
+// Sets Pi's transcript in a galley: a column of at most `measure` cells, flush left,
+// flush right, or centered. Mermaid diagrams wider than the measure "break out" to the width they need
 // (capped at the terminal) so Pi can still render them; surrounding text stays in the
 // galley. Tool output, the input editor, the footer, and extension widgets each run full
 // width or sit in the galley. A tool's renderer can hint how wide the tool's images are drawn.
@@ -34,6 +34,7 @@ import {
 //   /galley 120        set the measure (saved)
 //   /galley off        full width (saved)
 //   /galley left       flush left (saved)
+//   /galley right      flush right (saved)
 //   /galley center     centered (saved)
 //   /galley tools|input|footer|widgets full|column   that region full width or in the galley (saved)
 //   /galley            show current
@@ -65,10 +66,12 @@ function parseMeasure(value: unknown): number | undefined {
     : undefined;
 }
 
-type Align = "center" | "left";
+type Align = "center" | "left" | "right";
 
 function parseAlign(value: unknown): Align | undefined {
-  return value === "center" || value === "left" ? value : undefined;
+  return value === "center" || value === "left" || value === "right"
+    ? value
+    : undefined;
 }
 
 /** Where a region of the screen sits: at the terminal width, or in the galley. */
@@ -102,7 +105,11 @@ const SETTINGS: {
     parse: parseMeasure,
     hint: `0 or a whole number >= ${MIN_WIDTH}`,
   },
-  align: { env: "PI_GALLEY_ALIGN", parse: parseAlign, hint: "center or left" },
+  align: {
+    env: "PI_GALLEY_ALIGN",
+    parse: parseAlign,
+    hint: "left, center, or right",
+  },
   tools: placement("tools"),
   input: placement("input"),
   footer: placement("footer"),
@@ -129,7 +136,7 @@ const REGION_NAMES: Record<Region, string> = {
 const label = () =>
   [
     config.measure ? `Measure: ${config.measure}` : "Measure: off",
-    config.align === "left" ? "flush left" : "centered",
+    config.align === "center" ? "centered" : `flush ${config.align}`,
     ...REGIONS.map(
       (region) =>
         `${REGION_NAMES[region]} ${config[region] === "full" ? "full width" : "in galley"}`,
@@ -253,6 +260,7 @@ function column(width: number, need = 0): { w: number; pad: number } {
   const { measure, align } = config;
   if (!measure || width <= measure) return { w: width, pad: 0 };
   const w = Math.min(width, Math.max(measure, need));
+  if (align === "right") return { w, pad: width - w };
   const left = align === "left" ? 0 : Math.floor((width - measure) / 2);
   // Wide blocks keep the column's left edge when they fit, else shift left.
   return { w, pad: Math.min(left, width - w) };
@@ -685,10 +693,10 @@ export default function (pi: ExtensionAPI) {
   });
 
   const regionList = REGIONS.join("|");
-  const usage = `Usage: /galley <whole number >= ${MIN_WIDTH}> | off | left | center | ${regionList} full|column`;
+  const usage = `Usage: /galley <whole number >= ${MIN_WIDTH}> | off | left | center | right | ${regionList} full|column`;
 
   pi.registerCommand("galley", {
-    description: `Set the measure, alignment, or which regions run full width: /galley <n >= ${MIN_WIDTH}> | off | left | center | ${regionList} full|column (saved). No arg shows current.`,
+    description: `Set the measure, alignment, or which regions run full width: /galley <n >= ${MIN_WIDTH}> | off | left | center | right | ${regionList} full|column (saved). No arg shows current.`,
     handler: async (arg, ctx) => {
       const value = (arg ?? "").trim();
       if (!value) {

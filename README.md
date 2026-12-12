@@ -12,6 +12,31 @@ prose to a comfortable line length (the measure) while the parts of the screen
 that read better wide, such as logs, diffs, and the status footer, keep the
 whole terminal.
 
+## Layout examples
+
+Each screenshot uses `/galley 54` so you can compare the same conversation at
+one measure. Alignment moves the column, not the text within it.
+
+**Flush left** — `/galley left` with `/galley input column` keeps both the
+conversation and the editor against the left edge.
+
+![Conversation and input editor in a narrow column at the left edge](docs/screenshots/left-column.png)
+
+**Flush right** — `/galley right` places the column and editor against the right
+edge. Text still reads from left to right.
+
+![Conversation and input editor in a narrow column at the right edge](docs/screenshots/right-column.png)
+
+**Centered** — `/galley center` moves the same column and editor to the middle.
+
+![The same conversation and input editor centered between equal margins](docs/screenshots/center-column.png)
+
+**Full-width input** — `/galley input full` extends the editor to both edges
+without moving the centered conversation. Use `/galley input column` to bring
+the editor back inside the measure.
+
+![Centered conversation above an input editor spanning the terminal](docs/screenshots/center-full.png)
+
 ## Install
 
 ```sh
@@ -27,6 +52,7 @@ Restart Pi, or run `/reload` in existing sessions.
 | `/galley 100`          | Set the measure in cells (20 or more).                                    |
 | `/galley off`          | Turn the galley off; everything runs full width.                          |
 | `/galley left`         | Set the galley flush left (ragged right).                                 |
+| `/galley right`        | Place the galley against the right edge.                                  |
 | `/galley center`       | Center the galley.                                                        |
 | `/galley tools full`   | Run tool calls and `!` command output full width.                         |
 | `/galley input full`   | Run the input editor full width.                                          |
@@ -44,7 +70,7 @@ Environment variables override the saved settings for one launch:
 | Variable            | Values                                    |
 | ------------------- | ----------------------------------------- |
 | `PI_GALLEY_MEASURE` | `0` (off) or a whole number of 20 or more |
-| `PI_GALLEY_ALIGN`   | `left` or `center`                        |
+| `PI_GALLEY_ALIGN`   | `left`, `center`, or `right`              |
 | `PI_GALLEY_TOOLS`   | `full` or `column`                        |
 | `PI_GALLEY_INPUT`   | `full` or `column`                        |
 | `PI_GALLEY_FOOTER`  | `full` or `column`                        |

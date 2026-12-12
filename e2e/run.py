@@ -7,7 +7,7 @@ fixed session (fixture.md as the assistant reply) in an isolated agent dir, with
 only this extension loaded.
 
 Core invariant per screen: with every region set in the galley, every non-blank row
-stays inside the column (centered or flush left), except the rows of the one wide
+stays inside the column (left, center, or right), except the rows of the one wide
 diagram that is allowed to break out. Region scenarios then check that tool output,
 the input editor and the footer run full width when asked.
 
@@ -192,7 +192,8 @@ def image(size: tuple[int, int]) -> dict:
     return {"type": "image", "data": png(*size), "mimeType": "image/png"}
 
 
-def make_session(root: str, tool_call: bool = False, marked: bool = False, image_calls=()) -> str:
+def make_session(root: str, tool_call: bool = False, marked: bool = False, image_calls=(), *,
+                 prompt: str = "Explain the delivery pipeline.", reply: str = FIXTURE) -> str:
     work = os.path.join(root, "work")
     os.makedirs(work, exist_ok=True)
     now_ms = int(time.time() * 1000)
@@ -200,7 +201,7 @@ def make_session(root: str, tool_call: bool = False, marked: bool = False, image
     usage = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0,
              "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}
     model = {"api": "openai-completions", "provider": "e2e", "model": "test-model", "usage": usage}
-    messages = [{"role": "user", "content": "Explain the delivery pipeline.", "timestamp": now_ms}]
+    messages = [{"role": "user", "content": prompt, "timestamp": now_ms}]
     if tool_call:  # a bash call whose output line is wider than the column, before the reply
         messages += [
             {"role": "assistant", "content": [{"type": "toolCall", "id": "toolu_e2e", "name": "bash",
@@ -209,7 +210,7 @@ def make_session(root: str, tool_call: bool = False, marked: bool = False, image
             {"role": "toolResult", "toolCallId": "toolu_e2e", "toolName": "bash",
              "content": [{"type": "text", "text": TOOL_LINE}], "isError": False, "timestamp": now_ms},
         ]
-    messages.append({"role": "assistant", "content": [{"type": "text", "text": FIXTURE}],
+    messages.append({"role": "assistant", "content": [{"type": "text", "text": reply}],
                      **model, "stopReason": "stop", "timestamp": now_ms})
     entries = [{"type": "session", "version": 3, "id": str(uuid.uuid4()), "timestamp": iso, "cwd": work}]
     for i, message in enumerate(messages, 1):
@@ -254,6 +255,8 @@ def column_of(cols: int, max_width: int, align: str = "center") -> tuple[int, in
     """[left, right) cells of the column, as the extension computes it."""
     if not max_width or cols <= max_width:
         return 0, cols
+    if align == "right":
+        return cols - max_width, cols
     left = 0 if align == "left" else (cols - max_width) // 2
     return left, left + max_width
 
@@ -435,6 +438,13 @@ def run_live_change_and_reload():
         errors += [f"after /galley 70: {e}" for e in check_layout(pi.lines(), pi.cols, 70, expect_breakout=True, align="left")]
         if (saved := read_json(config).get("measure")) != 70:
             errors.append(f"pi-galley.json holds measure {saved!r}, expected 70")
+
+        pi.send("/galley right\r")
+        if not pi.wait_for(at_width(pi.cols, 70, "right"), timeout=10):
+            errors.append("/galley right did not move the column")
+        errors += [f"after /galley right: {e}" for e in check_layout(pi.lines(), pi.cols, 70, expect_breakout=True, align="right")]
+        if read_json(config).get("align") != "right":
+            errors.append("/galley right did not save right alignment")
 
         pi.send("/galley center\r")
         if not pi.wait_for(at_width(pi.cols, 70, "center"), timeout=10):
