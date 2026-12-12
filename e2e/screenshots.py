@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from run import Pi, editor_border_rows, make_agent_dir, make_session, start_col
+from run import Pi, column_of, editor_border_rows, make_agent_dir, make_session, start_col
 
 DEST = Path(__file__).resolve().parents[1] / "docs" / "screenshots"
 COLS, ROWS, MEASURE = 94, 15, 54
@@ -24,14 +24,14 @@ def capture(root, align, placement):
            "PI_GALLEY_INPUT": placement, "COLORTERM": "truecolor", "FORCE_COLOR": "3"}
     pi = Pi(root, agent, session, COLS, ROWS, env)
     try:
-        left = 0 if align == "left" else (COLS - MEASURE) // 2
+        left, right = column_of(COLS, MEASURE, align)
         if not pi.wait_for(lambda lines: start_col(lines, PROMPT) == left + 1):
             raise RuntimeError(f"Pi did not show the {align} transcript")
         pi.send(DRAFT)
         if not pi.wait_for(lambda lines: any(DRAFT in line for line in lines)):
             raise RuntimeError("Pi did not show the draft")
         borders = editor_border_rows(pi.lines(), COLS)
-        expected = (0, COLS - 2) if placement == "full" else (left, left + MEASURE - 1)
+        expected = (0, COLS - 2) if placement == "full" else (left, min(right - 1, COLS - 2))
         if len(borders) != 2 or any((first, last) != expected for _, first, last in borders):
             raise RuntimeError(f"Unexpected {placement} editor borders: {borders}")
         # Erase the footer, including its local path, before rasterizing the frame.
@@ -57,6 +57,6 @@ if __name__ == "__main__":
             raise SystemExit(f"Install {tool} to regenerate the README screenshots.")
     os.environ.pop("NO_COLOR", None)
     DEST.mkdir(parents=True, exist_ok=True)
-    for layout in [("left", "column"), ("center", "column"), ("center", "full")]:
+    for layout in [("left", "column"), ("right", "column"), ("center", "column"), ("center", "full")]:
         with tempfile.TemporaryDirectory() as root:
             capture(Path(root), *layout)

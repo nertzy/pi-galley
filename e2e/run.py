@@ -7,7 +7,7 @@ fixed session (fixture.md as the assistant reply) in an isolated agent dir, with
 only this extension loaded.
 
 Core invariant per screen: with every region set in the galley, every non-blank row
-stays inside the column (centered or flush left), except the rows of the one wide
+stays inside the column (left, center, or right), except the rows of the one wide
 diagram that is allowed to break out. Region scenarios then check that tool output,
 the input editor and the footer run full width when asked.
 
@@ -255,6 +255,8 @@ def column_of(cols: int, max_width: int, align: str = "center") -> tuple[int, in
     """[left, right) cells of the column, as the extension computes it."""
     if not max_width or cols <= max_width:
         return 0, cols
+    if align == "right":
+        return cols - max_width, cols
     left = 0 if align == "left" else (cols - max_width) // 2
     return left, left + max_width
 
@@ -436,6 +438,13 @@ def run_live_change_and_reload():
         errors += [f"after /galley 70: {e}" for e in check_layout(pi.lines(), pi.cols, 70, expect_breakout=True, align="left")]
         if (saved := read_json(config).get("measure")) != 70:
             errors.append(f"pi-galley.json holds measure {saved!r}, expected 70")
+
+        pi.send("/galley right\r")
+        if not pi.wait_for(at_width(pi.cols, 70, "right"), timeout=10):
+            errors.append("/galley right did not move the column")
+        errors += [f"after /galley right: {e}" for e in check_layout(pi.lines(), pi.cols, 70, expect_breakout=True, align="right")]
+        if read_json(config).get("align") != "right":
+            errors.append("/galley right did not save right alignment")
 
         pi.send("/galley center\r")
         if not pi.wait_for(at_width(pi.cols, 70, "center"), timeout=10):
