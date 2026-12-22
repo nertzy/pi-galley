@@ -40,7 +40,7 @@
     ]
   },
   "scripts": {
-    "test": "e2e/run.sh",
+    "test": "node --test test/*.test.ts && e2e/run.sh",
     "typecheck": "tsc --noEmit",
     "check": "npm run lint && npm test && npm run typecheck",
     "lint": "npm run lint:biome && npm run lint:markdown && actionlint .github/workflows/*.yml",

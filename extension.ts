@@ -1,7 +1,5 @@
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   AssistantMessageComponent,
@@ -23,6 +21,7 @@ import {
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 
 // Sets Pi's transcript in a galley: a column of at most `measure` cells, flush left or
@@ -189,10 +188,14 @@ interface Impl {
     event: TuiMouseEvent,
     handleMouse: HandleMouse,
   ): TuiMouseEventResult | undefined;
+  adopt(parent: Hooked, child: Hooked): void;
 }
 
 const STATE: unique symbol = Symbol.for("pi-galley.state.v1");
 const HOOKED: unique symbol = Symbol.for("pi-galley.hooked.v1");
+const MATERIALIZE_HOOKED: unique symbol = Symbol.for(
+  "pi-galley.materialize-hooked.v1",
+);
 const PARTS: unique symbol = Symbol.for("pi-galley.parts.v1");
 /** Set on the editor, footer, and widget containers; children inherit it as REGION. */
 const REGION_ROOT: unique symbol = Symbol.for("pi-galley.region-root.v1");
@@ -209,8 +212,12 @@ const IMAGE_WIDTH: unique symbol = Symbol.for("pi-galley.image-width");
 /** A Pi component plus the bookkeeping this extension attaches to it. */
 interface Hooked extends Component {
   children?: Hooked[];
+  /** Virtualized transcript container (e.g. Pi-Bolt's TranscriptContainer): resident children without forcing deferred rows to materialize. */
+  residentChildren?: Iterable<Hooked>;
+  materialize?: (row: unknown) => Hooked;
   child?: Hooked;
   [HOOKED]?: true;
+  [MATERIALIZE_HOOKED]?: true;
   [PARTS]?: { key: string; parts: Part[] | null };
   [REGION_ROOT]?: Region;
   [REGION]?: Region;
@@ -225,23 +232,34 @@ shared[STATE] ??= {};
 const state = shared[STATE];
 
 function hook(comp: Hooked) {
-  if (!comp || comp[HOOKED] || typeof comp.render !== "function") return;
-  comp[HOOKED] = true;
-  const render: Render = comp.render.bind(comp);
-  comp.render = (width: number) =>
-    state.impl ? state.impl.render(comp, width, render) : render(width);
-  if (typeof comp.handleMouse === "function") {
-    const handleMouse: HandleMouse = comp.handleMouse.bind(comp);
-    comp.handleMouse = (event: TuiMouseEvent) =>
-      state.impl
-        ? state.impl.handleMouse(comp, event, handleMouse)
-        : handleMouse(event);
+  if (!comp || typeof comp.render !== "function") return;
+  if (!comp[HOOKED]) {
+    comp[HOOKED] = true;
+    const render: Render = comp.render.bind(comp);
+    comp.render = (width: number) =>
+      state.impl ? state.impl.render(comp, width, render) : render(width);
+    if (typeof comp.handleMouse === "function") {
+      const handleMouse: HandleMouse = comp.handleMouse.bind(comp);
+      comp.handleMouse = (event: TuiMouseEvent) =>
+        state.impl
+          ? state.impl.handleMouse(comp, event, handleMouse)
+          : handleMouse(event);
+    }
+    if (typeof comp.invalidate === "function") {
+      const invalidate = comp.invalidate.bind(comp);
+      comp.invalidate = () => {
+        delete comp[PARTS]; // theme or mermaid-mode change: rebuild split parts
+        invalidate();
+      };
+    }
   }
-  if (typeof comp.invalidate === "function") {
-    const invalidate = comp.invalidate.bind(comp);
-    comp.invalidate = () => {
-      delete comp[PARTS]; // theme or mermaid-mode change: rebuild split parts
-      invalidate();
+  if (!comp[MATERIALIZE_HOOKED] && typeof comp.materialize === "function") {
+    comp[MATERIALIZE_HOOKED] = true;
+    const materialize = comp.materialize.bind(comp);
+    comp.materialize = (row: unknown) => {
+      const child = materialize(row);
+      if (child) state.impl?.adopt?.(comp, child);
+      return child;
     };
   }
 }
@@ -273,49 +291,6 @@ function indent(lines: Lines, pad: number): Lines {
 
 // ---------- Mermaid breakout ----------
 
-type MermaidRender = (src: string) => { width: number } | null | undefined;
-
-let renderMermaid: MermaidRender | undefined;
-
-/** Pi's Mermaid renderer by package name, newest first: Pi 1.5.1 moved to lovely-mermaid. */
-const MERMAID_PACKAGES = ["lovely-mermaid", "grok-mermaid"];
-
-async function loadMermaid(): Promise<boolean> {
-  if (renderMermaid) return true;
-  let req: NodeJS.Require;
-  try {
-    // The renderer is Pi's own dependency; resolve it from Pi's install.
-    req = createRequire(realpathSync(process.argv[1] ?? ""));
-  } catch {
-    return false;
-  }
-  for (const name of MERMAID_PACKAGES) {
-    try {
-      const mod = await import(pathToFileURL(req.resolve(name)).href);
-      if (typeof mod.render !== "function") continue;
-      renderMermaid = mod.render;
-      return true;
-    } catch {}
-  }
-  return false;
-}
-
-const artWidths = new Map<string, number>();
-
-function artWidth(src: string): number {
-  let width = artWidths.get(src);
-  if (width === undefined) {
-    try {
-      width = renderMermaid?.(src)?.width ?? 0;
-    } catch {
-      width = 0;
-    }
-    if (artWidths.size > 200) artWidths.clear();
-    artWidths.set(src, width);
-  }
-  return width;
-}
-
 /** Same test Pi uses (components/mermaid.js). */
 function isMermaid(token: {
   type: string;
@@ -339,12 +314,58 @@ interface MarkdownFields {
 
 const fieldsOf = (md: Markdown) => md as unknown as MarkdownFields;
 
-/** Ask Pi's own transform pipeline whether it would draw this block at `width` (mermaid mode, streaming). */
-function piWillDraw(md: MarkdownFields, raw: string, width: number): boolean {
-  const transform = md.options?.transform;
-  if (typeof transform !== "function") return false;
-  const out = transform(raw, width);
-  return typeof out === "string" && !out.startsWith(raw.trimEnd());
+type Transform = NonNullable<MarkdownOptions["transform"]>;
+
+/** Ask Pi's own transform pipeline to draw a Mermaid block at `width`; null when Pi leaves it as source. */
+function drawMermaid(
+  transform: Transform,
+  raw: string,
+  width: number,
+): string | null {
+  try {
+    const out = transform(raw, width);
+    return typeof out === "string" && !out.startsWith(raw.trimEnd())
+      ? out
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Width in cells that Pi needs to draw `raw`, up to `maxWidth`; 0 when Pi will not draw it.
+ * Measured through Pi's own transform pipeline so compiled builds (without node_modules on
+ * disk) and renderer package renames work without resolving Pi's dependencies.
+ */
+function diagramWidth(
+  md: MarkdownFields,
+  transform: Transform,
+  raw: string,
+  maxWidth: number,
+): number {
+  const out = drawMermaid(transform, raw, maxWidth);
+  if (!out) return 0;
+  // Render without transform or padding; Markdown pads each row with ASCII spaces to maxWidth.
+  const lines = new Markdown(out, 0, 0, md.theme, undefined, {
+    ...md.options,
+    transform: undefined,
+  }).render(maxWidth);
+  let width = 0;
+  for (const line of lines) {
+    const w = visibleWidth(line.replace(/ +$/, ""));
+    if (w > width) width = w;
+  }
+  if (!width || width >= maxWidth) return width;
+  // If Pi's renderer counts a grapheme wider than pi-tui's visibleWidth, find the least width Pi accepts.
+  if (drawMermaid(transform, raw, width)) return width;
+  let lo = width + 1;
+  let hi = maxWidth;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (drawMermaid(transform, raw, mid)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
 }
 
 type Part = { md: Markdown; need: number }; // need 0 = column width
@@ -352,25 +373,29 @@ type Part = { md: Markdown; need: number }; // need 0 = column width
 const lexer = new Marked();
 
 /** Split a Markdown block into text parts and wide-diagram parts; null = render normally. */
-function buildParts(md: MarkdownFields): Part[] | null {
+function buildParts(md: MarkdownFields, width: number): Part[] | null {
   const text = md.text;
   const { measure } = config;
+  const transform = md.options?.transform;
   if (
-    !renderMermaid ||
     !measure ||
+    width <= measure ||
     md.paddingY !== 0 ||
-    typeof text !== "string"
+    typeof text !== "string" ||
+    typeof transform !== "function"
   )
     return null;
   const padX = md.paddingX ?? 0;
+  const maxWidth = width - padX * 2;
+  if (maxWidth <= 0) return null;
   const pieces: { src: string; need: number }[] = [];
   let cursor = 0;
   // Top-level tokens only, like Pi: diagrams nested in lists, quotes or longer fences stay put.
   for (const token of lexer.lexer(text)) {
     if (!isMermaid(token)) continue;
-    const art = artWidth(token.text);
+    const art = diagramWidth(md, transform, token.raw, maxWidth);
     const need = art + padX * 2;
-    if (!art || need <= measure || !piWillDraw(md, token.raw, art)) continue;
+    if (!art || need <= measure) continue;
     const at = text.indexOf(token.raw, cursor);
     if (at < 0) return null;
     pieces.push(
@@ -399,8 +424,9 @@ function buildParts(md: MarkdownFields): Part[] | null {
 
 function renderSplit(comp: Hooked & Markdown, width: number): string[] | null {
   const md = fieldsOf(comp);
-  const key = `${config.measure}\0${md.text}`;
-  if (comp[PARTS]?.key !== key) comp[PARTS] = { key, parts: buildParts(md) };
+  const key = `${config.measure}\0${width}\0${md.text}`;
+  if (comp[PARTS]?.key !== key)
+    comp[PARTS] = { key, parts: buildParts(md, width) };
   const parts = comp[PARTS]?.parts;
   if (!parts) return null;
   const lines: string[] = [];
@@ -418,8 +444,18 @@ function renderSplit(comp: Hooked & Markdown, width: number): string[] | null {
 function isWalked(comp: Hooked): boolean {
   return (
     Object.getPrototypeOf(comp) === Container.prototype ||
+    (comp.residentChildren !== undefined && comp instanceof Container) ||
     comp instanceof AssistantMessageComponent
   );
+}
+
+/** Direct children of a walked container; avoids triggering TranscriptContainer's completeNow(). */
+const walkedChildren = (comp: Hooked): Iterable<Hooked> =>
+  comp.residentChildren ?? comp.children ?? [];
+
+function hasChild(root: Hooked, test: (child: Hooked) => boolean): boolean {
+  for (const child of walkedChildren(root)) if (test(child)) return true;
+  return false;
 }
 
 /** The region a component belongs to, if it can run full width. */
@@ -439,8 +475,8 @@ function regionOf(comp: Hooked): Region | undefined {
 const MARK_DEPTH = 6;
 
 /** Containers hold `children`; single-child wrappers such as MouseRegion hold a private `child`. */
-const innerOf = (comp: Hooked): Hooked[] =>
-  comp.child ? [comp.child] : (comp.children ?? []);
+const innerOf = (comp: Hooked): Iterable<Hooked> =>
+  comp.child ? [comp.child] : walkedChildren(comp);
 
 /** The first mark `read` finds on a component or, depth first, on those it holds. */
 function findMark<T>(
@@ -584,7 +620,7 @@ type Focusing = TUI & { getFocusedComponent?(): Component | null };
 function tagRegions(tui: TUI | undefined, widgets: Hooked[]) {
   const roots: Hooked[] = tui?.children ?? [];
   const holding = (test: (child: Component) => boolean) =>
-    roots.find((root) => root.children?.some(test));
+    roots.find((root) => hasChild(root, test));
   const focused = (tui as Focusing | undefined)?.getFocusedComponent?.();
   const editor = holding(
     (child) => child instanceof CustomEditor || child === focused,
@@ -601,13 +637,13 @@ function tagRegions(tui: TUI | undefined, widgets: Hooked[]) {
 }
 
 const impl: Impl = {
+  adopt(parent, child) {
+    hook(child);
+    child[REGION] = parent[REGION_ROOT] ?? parent[REGION];
+  },
   render(comp, width, render) {
     if (isWalked(comp)) {
-      const region = comp[REGION_ROOT] ?? comp[REGION];
-      for (const child of comp.children ?? []) {
-        hook(child); // children change as messages arrive
-        child[REGION] = region;
-      }
+      for (const child of walkedChildren(comp)) this.adopt(comp, child);
       return render(width);
     }
     if (comp instanceof Markdown && !isFullWidth(comp)) {
@@ -644,12 +680,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
     for (const warning of badEnv) ctx.ui.notify(warning, "warning");
-    if (!(await loadMermaid())) {
-      ctx.ui.notify(
-        "pi-galley: Pi's Mermaid renderer not found; wide diagrams stay in the galley",
-        "warning",
-      );
-    }
     // Borrow the TUI and locate both widget containers via a throwaway widget
     // (its factory runs synchronously), then remove it.
     const probe: Hooked = { render: () => [], invalidate() {} };
@@ -664,7 +694,9 @@ export default function (pi: ExtensionAPI) {
         { placement },
       );
       const roots: Hooked[] = state.tui?.children ?? [];
-      const container = roots.find((root) => root.children?.includes(probe));
+      const container = roots.find((root) =>
+        hasChild(root, (child) => child === probe),
+      );
       if (container) widgets.push(container);
     }
     ctx.ui.setWidget("__pi-galley", undefined);
