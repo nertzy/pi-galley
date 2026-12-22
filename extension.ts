@@ -1,7 +1,5 @@
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
   AssistantMessageComponent,
@@ -23,6 +21,7 @@ import {
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 
 // Sets Pi's transcript in a galley: a column of at most `measure` cells, flush left or
@@ -273,49 +272,6 @@ function indent(lines: Lines, pad: number): Lines {
 
 // ---------- Mermaid breakout ----------
 
-type MermaidRender = (src: string) => { width: number } | null | undefined;
-
-let renderMermaid: MermaidRender | undefined;
-
-/** Pi's Mermaid renderer by package name, newest first: Pi 1.5.1 moved to lovely-mermaid. */
-const MERMAID_PACKAGES = ["lovely-mermaid", "grok-mermaid"];
-
-async function loadMermaid(): Promise<boolean> {
-  if (renderMermaid) return true;
-  let req: NodeJS.Require;
-  try {
-    // The renderer is Pi's own dependency; resolve it from Pi's install.
-    req = createRequire(realpathSync(process.argv[1] ?? ""));
-  } catch {
-    return false;
-  }
-  for (const name of MERMAID_PACKAGES) {
-    try {
-      const mod = await import(pathToFileURL(req.resolve(name)).href);
-      if (typeof mod.render !== "function") continue;
-      renderMermaid = mod.render;
-      return true;
-    } catch {}
-  }
-  return false;
-}
-
-const artWidths = new Map<string, number>();
-
-function artWidth(src: string): number {
-  let width = artWidths.get(src);
-  if (width === undefined) {
-    try {
-      width = renderMermaid?.(src)?.width ?? 0;
-    } catch {
-      width = 0;
-    }
-    if (artWidths.size > 200) artWidths.clear();
-    artWidths.set(src, width);
-  }
-  return width;
-}
-
 /** Same test Pi uses (components/mermaid.js). */
 function isMermaid(token: {
   type: string;
@@ -339,12 +295,58 @@ interface MarkdownFields {
 
 const fieldsOf = (md: Markdown) => md as unknown as MarkdownFields;
 
-/** Ask Pi's own transform pipeline whether it would draw this block at `width` (mermaid mode, streaming). */
-function piWillDraw(md: MarkdownFields, raw: string, width: number): boolean {
-  const transform = md.options?.transform;
-  if (typeof transform !== "function") return false;
-  const out = transform(raw, width);
-  return typeof out === "string" && !out.startsWith(raw.trimEnd());
+type Transform = NonNullable<MarkdownOptions["transform"]>;
+
+/** Ask Pi's own transform pipeline to draw a Mermaid block at `width`; null when Pi leaves it as source. */
+function drawMermaid(
+  transform: Transform,
+  raw: string,
+  width: number,
+): string | null {
+  try {
+    const out = transform(raw, width);
+    return typeof out === "string" && !out.startsWith(raw.trimEnd())
+      ? out
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Width in cells that Pi needs to draw `raw`, up to `maxWidth`; 0 when Pi will not draw it.
+ * Measured through Pi's own transform pipeline so compiled builds (without node_modules on
+ * disk) and renderer package renames work without resolving Pi's dependencies.
+ */
+function diagramWidth(
+  md: MarkdownFields,
+  transform: Transform,
+  raw: string,
+  maxWidth: number,
+): number {
+  const out = drawMermaid(transform, raw, maxWidth);
+  if (!out) return 0;
+  // Render without transform or padding; Markdown pads each row with ASCII spaces to maxWidth.
+  const lines = new Markdown(out, 0, 0, md.theme, undefined, {
+    ...md.options,
+    transform: undefined,
+  }).render(maxWidth);
+  let width = 0;
+  for (const line of lines) {
+    const w = visibleWidth(line.replace(/ +$/, ""));
+    if (w > width) width = w;
+  }
+  if (!width || width >= maxWidth) return width;
+  // If Pi's renderer counts a grapheme wider than pi-tui's visibleWidth, find the least width Pi accepts.
+  if (drawMermaid(transform, raw, width)) return width;
+  let lo = width + 1;
+  let hi = maxWidth;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (drawMermaid(transform, raw, mid)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
 }
 
 type Part = { md: Markdown; need: number }; // need 0 = column width
@@ -352,25 +354,29 @@ type Part = { md: Markdown; need: number }; // need 0 = column width
 const lexer = new Marked();
 
 /** Split a Markdown block into text parts and wide-diagram parts; null = render normally. */
-function buildParts(md: MarkdownFields): Part[] | null {
+function buildParts(md: MarkdownFields, width: number): Part[] | null {
   const text = md.text;
   const { measure } = config;
+  const transform = md.options?.transform;
   if (
-    !renderMermaid ||
     !measure ||
+    width <= measure ||
     md.paddingY !== 0 ||
-    typeof text !== "string"
+    typeof text !== "string" ||
+    typeof transform !== "function"
   )
     return null;
   const padX = md.paddingX ?? 0;
+  const maxWidth = width - padX * 2;
+  if (maxWidth <= 0) return null;
   const pieces: { src: string; need: number }[] = [];
   let cursor = 0;
   // Top-level tokens only, like Pi: diagrams nested in lists, quotes or longer fences stay put.
   for (const token of lexer.lexer(text)) {
     if (!isMermaid(token)) continue;
-    const art = artWidth(token.text);
+    const art = diagramWidth(md, transform, token.raw, maxWidth);
     const need = art + padX * 2;
-    if (!art || need <= measure || !piWillDraw(md, token.raw, art)) continue;
+    if (!art || need <= measure) continue;
     const at = text.indexOf(token.raw, cursor);
     if (at < 0) return null;
     pieces.push(
@@ -399,8 +405,9 @@ function buildParts(md: MarkdownFields): Part[] | null {
 
 function renderSplit(comp: Hooked & Markdown, width: number): string[] | null {
   const md = fieldsOf(comp);
-  const key = `${config.measure}\0${md.text}`;
-  if (comp[PARTS]?.key !== key) comp[PARTS] = { key, parts: buildParts(md) };
+  const key = `${config.measure}\0${width}\0${md.text}`;
+  if (comp[PARTS]?.key !== key)
+    comp[PARTS] = { key, parts: buildParts(md, width) };
   const parts = comp[PARTS]?.parts;
   if (!parts) return null;
   const lines: string[] = [];
@@ -644,12 +651,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
     for (const warning of badEnv) ctx.ui.notify(warning, "warning");
-    if (!(await loadMermaid())) {
-      ctx.ui.notify(
-        "pi-galley: Pi's Mermaid renderer not found; wide diagrams stay in the galley",
-        "warning",
-      );
-    }
     // Borrow the TUI and locate both widget containers via a throwaway widget
     // (its factory runs synchronously), then remove it.
     const probe: Hooked = { render: () => [], invalidate() {} };

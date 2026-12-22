@@ -284,6 +284,8 @@ def check_layout(lines, cols, max_width, *, expect_breakout: bool, diagrams_on: 
     errors = []
     text = "\n".join(lines)
     left, _ = column_of(cols, max_width, align)
+    if "pi-galley:" in text:
+        errors.append("unexpected pi-galley warning on screen")
     for marker in ("ALPHA paragraph", "BRAVO paragraph", "CHARLIE paragraph"):
         col = start_col(lines, marker)
         if col is None:
@@ -795,6 +797,8 @@ def main() -> int:
     results["image-width"] = run_image_width()
     results["mermaid-off-100"] = run_layout("mermaid-off-100", max_width=100, expect_breakout=False, mermaid="off")
     results["narrow-terminal-90"] = run_layout("narrow-terminal-90", max_width=100, expect_breakout=False, cols=90)
+    results["diagram-wider-than-terminal"] = run_layout(
+        "diagram-wider-than-terminal", max_width=100, expect_breakout=False, cols=140)
     errors, root = run_live_change_and_reload()
     results["live-70-then-reload"] = errors
     results["restart-saved-bad-env"] = run_restart_uses_saved(root)
