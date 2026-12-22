@@ -188,10 +188,14 @@ interface Impl {
     event: TuiMouseEvent,
     handleMouse: HandleMouse,
   ): TuiMouseEventResult | undefined;
+  adopt(parent: Hooked, child: Hooked): void;
 }
 
 const STATE: unique symbol = Symbol.for("pi-galley.state.v1");
 const HOOKED: unique symbol = Symbol.for("pi-galley.hooked.v1");
+const MATERIALIZE_HOOKED: unique symbol = Symbol.for(
+  "pi-galley.materialize-hooked.v1",
+);
 const PARTS: unique symbol = Symbol.for("pi-galley.parts.v1");
 /** Set on the editor, footer, and widget containers; children inherit it as REGION. */
 const REGION_ROOT: unique symbol = Symbol.for("pi-galley.region-root.v1");
@@ -208,8 +212,12 @@ const IMAGE_WIDTH: unique symbol = Symbol.for("pi-galley.image-width");
 /** A Pi component plus the bookkeeping this extension attaches to it. */
 interface Hooked extends Component {
   children?: Hooked[];
+  /** Virtualized transcript container (e.g. Pi-Bolt's TranscriptContainer): resident children without forcing deferred rows to materialize. */
+  residentChildren?: Iterable<Hooked>;
+  materialize?: (row: unknown) => Hooked;
   child?: Hooked;
   [HOOKED]?: true;
+  [MATERIALIZE_HOOKED]?: true;
   [PARTS]?: { key: string; parts: Part[] | null };
   [REGION_ROOT]?: Region;
   [REGION]?: Region;
@@ -224,23 +232,34 @@ shared[STATE] ??= {};
 const state = shared[STATE];
 
 function hook(comp: Hooked) {
-  if (!comp || comp[HOOKED] || typeof comp.render !== "function") return;
-  comp[HOOKED] = true;
-  const render: Render = comp.render.bind(comp);
-  comp.render = (width: number) =>
-    state.impl ? state.impl.render(comp, width, render) : render(width);
-  if (typeof comp.handleMouse === "function") {
-    const handleMouse: HandleMouse = comp.handleMouse.bind(comp);
-    comp.handleMouse = (event: TuiMouseEvent) =>
-      state.impl
-        ? state.impl.handleMouse(comp, event, handleMouse)
-        : handleMouse(event);
+  if (!comp || typeof comp.render !== "function") return;
+  if (!comp[HOOKED]) {
+    comp[HOOKED] = true;
+    const render: Render = comp.render.bind(comp);
+    comp.render = (width: number) =>
+      state.impl ? state.impl.render(comp, width, render) : render(width);
+    if (typeof comp.handleMouse === "function") {
+      const handleMouse: HandleMouse = comp.handleMouse.bind(comp);
+      comp.handleMouse = (event: TuiMouseEvent) =>
+        state.impl
+          ? state.impl.handleMouse(comp, event, handleMouse)
+          : handleMouse(event);
+    }
+    if (typeof comp.invalidate === "function") {
+      const invalidate = comp.invalidate.bind(comp);
+      comp.invalidate = () => {
+        delete comp[PARTS]; // theme or mermaid-mode change: rebuild split parts
+        invalidate();
+      };
+    }
   }
-  if (typeof comp.invalidate === "function") {
-    const invalidate = comp.invalidate.bind(comp);
-    comp.invalidate = () => {
-      delete comp[PARTS]; // theme or mermaid-mode change: rebuild split parts
-      invalidate();
+  if (!comp[MATERIALIZE_HOOKED] && typeof comp.materialize === "function") {
+    comp[MATERIALIZE_HOOKED] = true;
+    const materialize = comp.materialize.bind(comp);
+    comp.materialize = (row: unknown) => {
+      const child = materialize(row);
+      if (child) state.impl?.adopt?.(comp, child);
+      return child;
     };
   }
 }
@@ -425,8 +444,18 @@ function renderSplit(comp: Hooked & Markdown, width: number): string[] | null {
 function isWalked(comp: Hooked): boolean {
   return (
     Object.getPrototypeOf(comp) === Container.prototype ||
+    (comp.residentChildren !== undefined && comp instanceof Container) ||
     comp instanceof AssistantMessageComponent
   );
+}
+
+/** Direct children of a walked container; avoids triggering TranscriptContainer's completeNow(). */
+const walkedChildren = (comp: Hooked): Iterable<Hooked> =>
+  comp.residentChildren ?? comp.children ?? [];
+
+function hasChild(root: Hooked, test: (child: Hooked) => boolean): boolean {
+  for (const child of walkedChildren(root)) if (test(child)) return true;
+  return false;
 }
 
 /** The region a component belongs to, if it can run full width. */
@@ -446,8 +475,8 @@ function regionOf(comp: Hooked): Region | undefined {
 const MARK_DEPTH = 6;
 
 /** Containers hold `children`; single-child wrappers such as MouseRegion hold a private `child`. */
-const innerOf = (comp: Hooked): Hooked[] =>
-  comp.child ? [comp.child] : (comp.children ?? []);
+const innerOf = (comp: Hooked): Iterable<Hooked> =>
+  comp.child ? [comp.child] : walkedChildren(comp);
 
 /** The first mark `read` finds on a component or, depth first, on those it holds. */
 function findMark<T>(
@@ -591,7 +620,7 @@ type Focusing = TUI & { getFocusedComponent?(): Component | null };
 function tagRegions(tui: TUI | undefined, widgets: Hooked[]) {
   const roots: Hooked[] = tui?.children ?? [];
   const holding = (test: (child: Component) => boolean) =>
-    roots.find((root) => root.children?.some(test));
+    roots.find((root) => hasChild(root, test));
   const focused = (tui as Focusing | undefined)?.getFocusedComponent?.();
   const editor = holding(
     (child) => child instanceof CustomEditor || child === focused,
@@ -608,13 +637,13 @@ function tagRegions(tui: TUI | undefined, widgets: Hooked[]) {
 }
 
 const impl: Impl = {
+  adopt(parent, child) {
+    hook(child);
+    child[REGION] = parent[REGION_ROOT] ?? parent[REGION];
+  },
   render(comp, width, render) {
     if (isWalked(comp)) {
-      const region = comp[REGION_ROOT] ?? comp[REGION];
-      for (const child of comp.children ?? []) {
-        hook(child); // children change as messages arrive
-        child[REGION] = region;
-      }
+      for (const child of walkedChildren(comp)) this.adopt(comp, child);
       return render(width);
     }
     if (comp instanceof Markdown && !isFullWidth(comp)) {
@@ -665,7 +694,9 @@ export default function (pi: ExtensionAPI) {
         { placement },
       );
       const roots: Hooked[] = state.tui?.children ?? [];
-      const container = roots.find((root) => root.children?.includes(probe));
+      const container = roots.find((root) =>
+        hasChild(root, (child) => child === probe),
+      );
       if (container) widgets.push(container);
     }
     ctx.ui.setWidget("__pi-galley", undefined);
