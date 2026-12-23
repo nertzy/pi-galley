@@ -4,6 +4,18 @@ Notable changes to `pi-galley` are documented here.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+### Added
+
+- Added a `widgets` setting (`/galley widgets full|column`, `PI_GALLEY_WIDGETS`) that runs extension widgets above and below the editor full width by default or keeps them in the galley.
+
+### Fixed
+
+- Fixed wide Mermaid breakout in compiled Pi builds without an on-disk `node_modules` tree by measuring diagrams through Pi's Markdown transform pipeline instead of resolving Pi's Mermaid package from disk; diagrams wider than the terminal now stay in the galley.
+- Fixed wide Mermaid breakout, full-width tool output, and image-width hints with virtualized transcript containers (such as Pi-Bolt's `TranscriptContainer`), adopting rows lazily on `materialize()` without eagerly materializing deferred history.
+- Fixed compatibility with `@earendil-works/pi-tui` 1.6.0 and later, where `Component.render()` returns read-only line arrays.
+
 ## [0.2.0] - 2026-11-23
 
 ### Added
