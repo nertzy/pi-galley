@@ -7,4 +7,7 @@ if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c "import pyte" 2>/dev/n
   python3 -m venv "$VENV"
   "$VENV/bin/pip" install -q pyte
 fi
+if [[ "${1:-}" == --screenshots ]]; then
+  exec "$VENV/bin/python" -B "$(dirname "$0")/screenshots.py"
+fi
 exec "$VENV/bin/python" "$(dirname "$0")/run.py" "$@"
