@@ -7,8 +7,8 @@ Thanks for helping improve pi-galley.
 pi-galley needs Node.js 24 or later (enforced by `engines` in
 [`package.json`](package.json)) and Python 3 for the end-to-end tests.
 Linting uses Biome, markdownlint-cli2, and
-[actionlint](https://github.com/rhysd/actionlint) 1.7.12; install `actionlint`
-separately (on macOS, `brew install actionlint`).
+[arbitre](https://arbitre.jdx.dev/install) 3.2.0; install `arbitre`
+separately.
 
 ```sh
 npm ci
