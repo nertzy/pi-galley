@@ -44,7 +44,7 @@
     "screenshots": "e2e/run.sh --screenshots",
     "typecheck": "tsc --noEmit",
     "check": "npm run lint && npm test && npm run typecheck",
-    "lint": "npm run lint:biome && npm run lint:markdown && actionlint .github/workflows/*.yml",
+    "lint": "npm run lint:biome && npm run lint:markdown && arbitre --strict-exit",
     "lint:biome": "biome check .",
     "lint:markdown": "markdownlint-cli2 \"**/*.md\" \"#node_modules\" \"#tmp\" \"#e2e\"",
     "lint:fix": "biome check --write . && markdownlint-cli2 --fix \"**/*.md\" \"#node_modules\" \"#tmp\" \"#e2e\"",
